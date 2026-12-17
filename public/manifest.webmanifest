@@ -2,7 +2,7 @@
   "id": "/",
   "name": "EduVision AR",
   "short_name": "EduVision",
-  "description": "Interactive 3D studio for exploring hardware, engines, human anatomy, graph algorithms, and AI architectures.",
+  "description": "Interactive 3D engineering and algorithm visualizations with spatial hand controls",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

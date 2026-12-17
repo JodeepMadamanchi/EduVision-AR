@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 interface RaspberryPi4ViewportProps {
@@ -220,6 +228,7 @@ export function RaspberryPi4Viewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const explodedRef = useRef(exploded);
   explodedRef.current = exploded;
@@ -233,12 +242,26 @@ export function RaspberryPi4Viewport({
   const onSelectPartRef = useRef(onSelectPart);
   onSelectPartRef.current = onSelectPart;
 
+  const backdropActiveRef = useRef(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const mountedResetTokenRef = useRef(resetViewToken);
 
   const controllerRef = useRef<{
     syncExplode: (nextExploded: boolean) => void;
     syncSelectionAndLabels: (nextPartId: string | null, allLabels: boolean) => void;
     resetView: () => void;
+    smoothResetView: () => void;
+    syncBackdrop: (active: boolean) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -252,6 +275,7 @@ export function RaspberryPi4Viewport({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -268,7 +292,13 @@ export function RaspberryPi4Viewport({
     const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0d10);
+    const bgHex = 0x0b0d10;
+    const piBgColor = new THREE.Color(bgHex);
+    scene.background = backdropActiveRef.current ? null : piBgColor;
+    renderer.setClearColor(
+      backdropActiveRef.current ? 0x000000 : bgHex,
+      backdropActiveRef.current ? 0 : 1,
+    );
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -807,6 +837,22 @@ export function RaspberryPi4Viewport({
     }
     applySelectionAndLabels(selectedPartIdRef.current, showAllLabelsRef.current);
 
+    const reticle = createFloorReticle(2.4);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(piRoot, 0.06, 2.4);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(piRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(piRoot, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -863,6 +909,13 @@ export function RaspberryPi4Viewport({
           }
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, piRoot, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -899,19 +952,48 @@ export function RaspberryPi4Viewport({
         requestRender();
       },
       resetView: () => {
+        smoothReset.cancel();
         camera.position.copy(DEFAULT_CAM_POS);
         controls.target.copy(DEFAULT_TARGET);
         controls.update();
         updateLabels();
         requestRender();
       },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncBackdrop: (active: boolean) => {
+        scene.background = active ? null : piBgColor;
+        renderer.setClearColor(active ? 0x000000 : bgHex, active ? 0 : 1);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(piRoot, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(piRoot, reticle);
+          requestRender();
+        }
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -1012,6 +1094,7 @@ export function RaspberryPi4Viewport({
       unregisterHandGesture();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -1020,6 +1103,7 @@ export function RaspberryPi4Viewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       labelsLayer.replaceChildren();
 
       for (const g of new Set(geometries)) {
@@ -1056,8 +1140,34 @@ export function RaspberryPi4Viewport({
     controllerRef.current?.resetView();
   }, [resetViewToken]);
 
+  useEffect(() => {
+    controllerRef.current?.syncBackdrop(cameraBackdrop !== 'off');
+  }, [cameraBackdrop]);
+
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
-    <div className="relative w-full h-full bg-[#0b0d10]">
+    <div
+      className={`relative z-10 w-full h-full ${
+        backdropActive ? 'bg-transparent' : 'bg-[#0b0d10]'
+      }`}
+    >
       <div
         ref={containerRef}
         data-testid="rpi4-viewport"

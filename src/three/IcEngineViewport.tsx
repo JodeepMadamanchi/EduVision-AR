@@ -2,11 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
   isClickGesture,
   stepExplodeProgress,
 } from '../hardware/kinematics';
-import { useHandControl } from '../hand/HandControlContext';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 import { setPartHighlight, tagPartMeshes } from './materials';
 
@@ -43,6 +51,9 @@ const CRANK_RADIUS = 0.48;
 const ROD_LENGTH = 1.55;
 const CRANK_CENTER_Y = -2.0;
 
+const DEFAULT_CAM_POS = new THREE.Vector3(5, 3, 7);
+const DEFAULT_TARGET = new THREE.Vector3(0, -0.4, 0);
+
 // Pre-allocated vectors for zero per-frame GC in connecting rod quaternion alignment
 const _top = new THREE.Vector3();
 const _bottom = new THREE.Vector3();
@@ -77,6 +88,7 @@ export function IcEngineViewport({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const runningRef = useRef(running);
   runningRef.current = running;
@@ -96,11 +108,25 @@ export function IcEngineViewport({
   const onTelemetryChangeRef = useRef(onTelemetryChange);
   onTelemetryChangeRef.current = onTelemetryChange;
 
+  const backdropActiveRef = useRef(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const controllerRef = useRef<{
     setRunning: (nextRunning: boolean) => void;
     resetCycle: () => void;
     syncExplodeTarget: (nextExploded: boolean) => void;
     syncSelectedPart: (partId: string | null) => void;
+    smoothResetView: () => void;
+    syncBackdrop: (active: boolean) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   const mountedResetTokenRef = useRef(resetToken);
@@ -115,6 +141,7 @@ export function IcEngineViewport({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -131,7 +158,13 @@ export function IcEngineViewport({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x101722);
+    const bgHex = 0x101722;
+    const engineBgColor = new THREE.Color(bgHex);
+    scene.background = backdropActiveRef.current ? null : engineBgColor;
+    renderer.setClearColor(
+      backdropActiveRef.current ? 0x000000 : bgHex,
+      backdropActiveRef.current ? 0 : 1,
+    );
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
@@ -146,7 +179,7 @@ export function IcEngineViewport({
       0.1,
       100,
     );
-    camera.position.set(5, 3, 7);
+    camera.position.copy(DEFAULT_CAM_POS);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
@@ -156,7 +189,7 @@ export function IcEngineViewport({
     controls.enablePan = true;
     controls.minDistance = 2.5;
     controls.maxDistance = 18;
-    controls.target.set(0, -0.4, 0);
+    controls.target.copy(DEFAULT_TARGET);
     controls.update();
 
     // Lighting matching the reference setup
@@ -180,7 +213,11 @@ export function IcEngineViewport({
     // Reference ground grid
     const grid = new THREE.GridHelper(12, 24, 0x52637a, 0x273449);
     grid.position.y = -2.85;
+    grid.visible = !backdropActiveRef.current;
     scene.add(grid);
+
+    const engineRoot = new THREE.Group();
+    scene.add(engineRoot);
 
     // Track geometries and materials for strict cleanup on unmount
     const geometries: THREE.BufferGeometry[] = [];
@@ -302,6 +339,7 @@ export function IcEngineViewport({
     sprayCone.position.set(0, 0.42, -0.4);
     sprayCone.visible = false;
     sprayCone.renderOrder = 2;
+    sprayCone.userData.skipXRay = true;
     blockGroup.add(sprayCone);
 
     const flameSphere = new THREE.Mesh(
@@ -312,9 +350,10 @@ export function IcEngineViewport({
     flameSphere.scale.set(1, 0.8, 0.8);
     flameSphere.visible = false;
     flameSphere.renderOrder = 2;
+    flameSphere.userData.skipXRay = true;
     blockGroup.add(flameSphere);
 
-    scene.add(blockGroup);
+    engineRoot.add(blockGroup);
     registerPart('ic_block', blockGroup, [0, 0, 0], [
       crankcase,
       innerCylinder,
@@ -346,7 +385,7 @@ export function IcEngineViewport({
     injectorNozzle.position.set(0, 0.78, -0.4);
     headInjectorGroup.add(injectorNozzle);
 
-    scene.add(headInjectorGroup);
+    engineRoot.add(headInjectorGroup);
     registerPart('ic_head_injector', headInjectorGroup, [0, 0.95, 0], [
       cylinderHead,
       injectorBody,
@@ -399,7 +438,7 @@ export function IcEngineViewport({
     }
     valvesGroup.add(camGroup);
 
-    scene.add(valvesGroup);
+    engineRoot.add(valvesGroup);
     registerPart('ic_valves', valvesGroup, [0, 1.45, 0], valveMeshes);
 
     // 4. Piston with 3 Gold Piston Rings
@@ -421,7 +460,7 @@ export function IcEngineViewport({
       pistonRings.push(ring);
     }
     pistonGroup.add(pistonAssembly);
-    scene.add(pistonGroup);
+    engineRoot.add(pistonGroup);
     registerPart('ic_piston', pistonGroup, [0, 0.2, 1.5], [
       pistonMesh,
       ...pistonRings,
@@ -434,7 +473,7 @@ export function IcEngineViewport({
       gold,
     );
     conrodGroup.add(conRod);
-    scene.add(conrodGroup);
+    engineRoot.add(conrodGroup);
     registerPart('ic_conrod', conrodGroup, [0, -0.1, 2.0], [conRod]);
 
     // 6. Crankshaft Axle & Crank Pin
@@ -450,7 +489,7 @@ export function IcEngineViewport({
     const crankPin = new THREE.Mesh(crankPinGeo, gold);
     crankshaftGroup.add(crankPin);
 
-    scene.add(crankshaftGroup);
+    engineRoot.add(crankshaftGroup);
     registerPart('ic_crankshaft', crankshaftGroup, [0, -0.45, -1.3], [
       crankAxle,
       crankPin,
@@ -483,7 +522,7 @@ export function IcEngineViewport({
     }
 
     flywheelPartGroup.add(wheelGroup);
-    scene.add(flywheelPartGroup);
+    engineRoot.add(flywheelPartGroup);
     registerPart('ic_flywheel', flywheelPartGroup, [0, 0, 1.45], flywheelMeshes);
 
     const clickableMeshes: THREE.Mesh[] = partEntries
@@ -576,6 +615,22 @@ export function IcEngineViewport({
     updateEngine(rotation);
     syncHighlight(selectedPartIdRef.current);
 
+    const reticle = createFloorReticle(2.5);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(engineRoot, 0.04, 2.5);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(engineRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(engineRoot, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -633,6 +688,13 @@ export function IcEngineViewport({
           }
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, engineRoot, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -679,13 +741,42 @@ export function IcEngineViewport({
         syncHighlight(partId);
         requestRender();
       },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncBackdrop: (active: boolean) => {
+        scene.background = active ? null : engineBgColor;
+        grid.visible = !active;
+        renderer.setClearColor(active ? 0x000000 : bgHex, active ? 0 : 1);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(engineRoot, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(engineRoot, reticle);
+          requestRender();
+        }
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -787,6 +878,7 @@ export function IcEngineViewport({
       unregisterHandGesture();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -795,6 +887,7 @@ export function IcEngineViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       grid.dispose();
 
       const uniqueGeometries = new Set<THREE.BufferGeometry>(geometries);
@@ -834,8 +927,34 @@ export function IcEngineViewport({
     controllerRef.current?.syncSelectedPart(selectedPartId);
   }, [selectedPartId]);
 
+  useEffect(() => {
+    controllerRef.current?.syncBackdrop(cameraBackdrop !== 'off');
+  }, [cameraBackdrop]);
+
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
-    <div className="relative w-full h-full bg-[#101722]">
+    <div
+      className={`relative z-10 w-full h-full ${
+        backdropActive ? 'bg-transparent' : 'bg-[#101722]'
+      }`}
+    >
       <div
         ref={mountRef}
         data-testid="ic-engine-viewport"

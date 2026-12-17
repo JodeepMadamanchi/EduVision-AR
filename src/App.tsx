@@ -74,12 +74,38 @@ export default function App() {
     toggle: toggleHandControl,
     turnOff: dismissHandError,
   } = useHandControl();
+  const installWrapperRef = useRef<HTMLDivElement | null>(null);
   const {
     canInstall,
-    showIOSHint,
+    showInstallHint,
+    installHintText,
+    diagnosticText,
     install: handleInstallClick,
-    dismissIOSHint,
+    dismissInstallHint,
   } = useInstallPrompt();
+
+  useEffect(() => {
+    if (!showInstallHint) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        installWrapperRef.current &&
+        !installWrapperRef.current.contains(e.target as Node)
+      ) {
+        dismissInstallHint();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        dismissInstallHint();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [dismissInstallHint, showInstallHint]);
 
   const isBfs = activeModelId === 'bfs';
   const isDfs = activeModelId === 'dfs';
@@ -294,9 +320,10 @@ export default function App() {
         <div className="pointer-events-none flex shrink-0 flex-col items-end gap-2">
           <div className="pointer-events-none flex flex-wrap items-center justify-end gap-1.5">
             {canInstall && (
-              <div className="pointer-events-auto relative">
+              <div ref={installWrapperRef} className="pointer-events-auto relative">
                 <button
                   type="button"
+                  aria-expanded={showInstallHint}
                   onClick={() => {
                     void handleInstallClick();
                   }}
@@ -305,23 +332,28 @@ export default function App() {
                   <Download className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
                   Install App
                 </button>
-                {showIOSHint && (
+                {showInstallHint && (
                   <div
                     role="dialog"
                     aria-label="Install instructions"
-                    className="absolute right-0 top-full z-30 mt-2 w-56 rounded-xl border border-white/14 bg-[#11161f]/98 px-3 py-2.5 text-xs text-slate-200 shadow-2xl"
+                    className="absolute right-0 top-full z-30 mt-2 w-64 rounded-xl border border-white/14 bg-[#11161f]/98 px-3 py-2.5 text-xs leading-relaxed text-slate-200 shadow-2xl"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <span>Tap Share → Add to Home Screen</span>
+                      <span>{installHintText}</span>
                       <button
                         type="button"
-                        onClick={dismissIOSHint}
+                        onClick={dismissInstallHint}
                         aria-label="Dismiss install hint"
-                        className="cursor-pointer text-slate-400 hover:text-white"
+                        className="shrink-0 cursor-pointer text-slate-400 hover:text-white"
                       >
                         ×
                       </button>
                     </div>
+                    {diagnosticText && (
+                      <p className="mt-1.5 border-t border-white/10 pt-1.5 text-[10.5px] text-slate-400">
+                        {diagnosticText}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

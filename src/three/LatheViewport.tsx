@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 interface LatheViewportProps {
@@ -83,6 +91,7 @@ export function LatheViewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const explodedRef = useRef(exploded);
   explodedRef.current = exploded;
@@ -99,6 +108,15 @@ export function LatheViewport({
   const onSelectPartRef = useRef(onSelectPart);
   onSelectPartRef.current = onSelectPart;
 
+  const backdropActiveRef = useRef(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const mountedResetTokenRef = useRef(resetViewToken);
 
   const controllerRef = useRef<{
@@ -106,6 +124,11 @@ export function LatheViewport({
     syncSpinning: (nextSpinning: boolean) => void;
     syncSelectionAndLabels: (nextPartId: string | null, allLabels: boolean) => void;
     resetView: () => void;
+    smoothResetView: () => void;
+    syncBackdrop: (active: boolean) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -119,6 +142,7 @@ export function LatheViewport({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -133,7 +157,13 @@ export function LatheViewport({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0d10);
+    const bgHex = 0x0b0d10;
+    const latheBgColor = new THREE.Color(bgHex);
+    scene.background = backdropActiveRef.current ? null : latheBgColor;
+    renderer.setClearColor(
+      backdropActiveRef.current ? 0x000000 : bgHex,
+      backdropActiveRef.current ? 0 : 1,
+    );
 
     const camera = new THREE.PerspectiveCamera(
       38,
@@ -600,6 +630,22 @@ export function LatheViewport({
     }
     applySelectionAndLabels(selectedPartIdRef.current, showAllLabelsRef.current);
 
+    const reticle = createFloorReticle(3.8);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(latheRoot, 0.04);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(latheRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(latheRoot, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -673,6 +719,13 @@ export function LatheViewport({
           stillAnimating = true;
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, latheRoot, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -714,19 +767,48 @@ export function LatheViewport({
         requestRender();
       },
       resetView: () => {
+        smoothReset.cancel();
         camera.position.copy(DEFAULT_CAM_POS);
         controls.target.copy(DEFAULT_TARGET);
         controls.update();
         updateLabels();
         requestRender();
       },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncBackdrop: (active: boolean) => {
+        scene.background = active ? null : latheBgColor;
+        renderer.setClearColor(active ? 0x000000 : bgHex, active ? 0 : 1);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(latheRoot, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(latheRoot, reticle);
+          requestRender();
+        }
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -825,6 +907,7 @@ export function LatheViewport({
       unregisterHandGesture();
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -833,6 +916,7 @@ export function LatheViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       labelsLayer.replaceChildren();
 
       for (const g of new Set(geometries)) {
@@ -869,8 +953,34 @@ export function LatheViewport({
     controllerRef.current?.resetView();
   }, [resetViewToken]);
 
+  useEffect(() => {
+    controllerRef.current?.syncBackdrop(cameraBackdrop !== 'off');
+  }, [cameraBackdrop]);
+
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
-    <div className="relative w-full h-full bg-[#0b0d10]">
+    <div
+      className={`relative z-10 w-full h-full ${
+        backdropActive ? 'bg-transparent' : 'bg-[#0b0d10]'
+      }`}
+    >
       <div
         ref={containerRef}
         data-testid="lathe-viewport"

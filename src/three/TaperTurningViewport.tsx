@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 export const TAPER_L = 5;
@@ -78,6 +86,7 @@ export function TaperTurningViewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -88,9 +97,20 @@ export function TaperTurningViewport({
   const showLabelsRef = useRef(showLabels);
   showLabelsRef.current = showLabels;
 
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const controllerRef = useRef<{
     syncPlaying: (nextPlaying: boolean) => void;
     syncLabels: (visible: boolean) => void;
+    smoothResetView: () => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -121,9 +141,12 @@ export function TaperTurningViewport({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.outline = 'none';
+    renderer.setClearColor(0x000000, 0);
     canvasHost.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    const taperRoot = new THREE.Group();
+    scene.add(taperRoot);
 
     const camera = new THREE.PerspectiveCamera(
       40,
@@ -243,14 +266,14 @@ export function TaperTurningViewport({
       blueMat,
     );
     bed.position.set(2.5, -1.75, 1.4);
-    scene.add(bed);
+    taperRoot.add(bed);
 
     const legGeo = trackGeo(new THREE.BoxGeometry(1.6, 1.6, 3.6));
     const legL = new THREE.Mesh(legGeo, darkMat);
     legL.position.set(-1.5, -2.8, 1.4);
     const legR = new THREE.Mesh(legGeo, darkMat);
     legR.position.set(6.5, -2.8, 1.4);
-    scene.add(legL, legR);
+    taperRoot.add(legL, legR);
 
     // Headstock
     const headstock = new THREE.Mesh(
@@ -258,11 +281,11 @@ export function TaperTurningViewport({
       blueMat,
     );
     headstock.position.set(-1.9, 0, 0);
-    scene.add(headstock);
+    taperRoot.add(headstock);
 
     // Spinning Chuck & Dynamic Workpiece Group (rotates around X-axis)
     const gC = new THREE.Group();
-    scene.add(gC);
+    taperRoot.add(gC);
 
     const chuckCyl = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(1.7, 1.7, 0.8, 40)),
@@ -334,7 +357,7 @@ export function TaperTurningViewport({
     );
     liveCentre.rotation.z = Math.PI / 2;
     liveCentre.position.set(TAPER_L + 0.2, 0, 0);
-    scene.add(tailBase, tailUpper, tailQuill, liveCentre);
+    taperRoot.add(tailBase, tailUpper, tailQuill, liveCentre);
 
     // Carriage (Locked)
     const carriage = new THREE.Mesh(
@@ -342,13 +365,13 @@ export function TaperTurningViewport({
       steelMat,
     );
     carriage.position.set(TAPER_L / 2 + 0.2, -1.2, 2.2);
-    scene.add(carriage);
+    taperRoot.add(carriage);
 
     // Compound Rest Assembly P pivoted at (L, 0, R1), rotated by TH
     const P = new THREE.Group();
     P.position.set(TAPER_L, 0, TAPER_R1);
     P.rotation.y = TAPER_TH;
-    scene.add(P);
+    taperRoot.add(P);
 
     const swivelBasePlate = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(TAPER_LC + 1.2, 0.16, 1.4)),
@@ -411,19 +434,19 @@ export function TaperTurningViewport({
     const labelDefs: LabelAnchorDef[] = [
       {
         text: 'Headstock',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(-1.9, 1.5, 0),
         offset: [-30, -30],
       },
       {
         text: 'Chuck',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(-0.4, 1.7, 0),
         offset: [-10, -62],
       },
       {
         text: 'Workpiece',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(2.4, 1.0, 0),
         offset: [0, -52],
       },
@@ -453,19 +476,19 @@ export function TaperTurningViewport({
       },
       {
         text: 'Carriage (locked)',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(TAPER_L / 2 + 0.2, -1.2, 3.85),
         offset: [0, 38],
       },
       {
         text: 'Tailstock and live centre',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(TAPER_L + 1.7, 0.4, 0),
         offset: [10, -60],
       },
       {
         text: 'Bed',
-        parent: scene,
+        parent: taperRoot,
         localPos: new THREE.Vector3(6.5, -1.75, 3.9),
         offset: [40, 30],
       },
@@ -536,6 +559,22 @@ export function TaperTurningViewport({
         lbl.dot.setAttribute('cy', y.toFixed(1));
       }
     };
+
+    const reticle = createFloorReticle(5.4);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(taperRoot, 0.05);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(taperRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(taperRoot, reticle);
+    }
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -611,6 +650,13 @@ export function TaperTurningViewport({
           stillAnimating = true;
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, taperRoot, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -646,13 +692,36 @@ export function TaperTurningViewport({
         placeLabels(viewportEl.clientWidth, viewportEl.clientHeight);
         requestRender();
       },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(taperRoot, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(taperRoot, reticle);
+          requestRender();
+        }
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -692,11 +761,13 @@ export function TaperTurningViewport({
 
       unregisterHandGesture();
       resizeObserver.disconnect();
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       svgOverlay.replaceChildren();
       labelsLayer.replaceChildren();
 
@@ -725,11 +796,31 @@ export function TaperTurningViewport({
     controllerRef.current?.syncLabels(showLabels);
   }, [showLabels]);
 
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
     <div
       ref={viewportRef}
       data-testid="taper-turning-viewport"
-      className="relative w-full h-full min-h-[540px] flex-1 overflow-hidden bg-[#0b131e] select-none"
+      className={`relative z-10 w-full h-full min-h-[540px] flex-1 overflow-hidden select-none ${
+        backdropActive ? 'bg-transparent' : 'bg-[#0b131e]'
+      }`}
     >
       <div
         ref={canvasHostRef}

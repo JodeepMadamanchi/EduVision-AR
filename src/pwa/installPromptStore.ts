@@ -5,7 +5,7 @@ export interface BeforeInstallPromptEvent extends Event {
 
 declare global {
   interface Window {
-    __eduvisionDeferredInstallPrompt?: BeforeInstallPromptEvent | null;
+    __deferredInstallPrompt?: BeforeInstallPromptEvent | null;
   }
 }
 
@@ -16,21 +16,20 @@ export function setCapturedInstallPrompt(
 ): void {
   capturedPrompt = event;
   if (typeof window !== 'undefined') {
-    window.__eduvisionDeferredInstallPrompt = event;
+    window.__deferredInstallPrompt = event;
   }
 }
 
 export function getCapturedInstallPrompt(): BeforeInstallPromptEvent | null {
-  if (capturedPrompt) return capturedPrompt;
-  if (typeof window !== 'undefined' && window.__eduvisionDeferredInstallPrompt) {
-    return window.__eduvisionDeferredInstallPrompt;
+  if (typeof window !== 'undefined' && window.__deferredInstallPrompt) {
+    return window.__deferredInstallPrompt;
   }
-  return null;
+  return capturedPrompt;
 }
 
 export function clearCapturedInstallPrompt(): void {
   capturedPrompt = null;
   if (typeof window !== 'undefined') {
-    window.__eduvisionDeferredInstallPrompt = null;
+    window.__deferredInstallPrompt = null;
   }
 }
