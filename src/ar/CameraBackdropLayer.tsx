@@ -1,11 +1,19 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useAROptions } from './AROptionsContext';
 
 export function CameraBackdropLayer() {
-  const { cameraBackdrop, backdropStream } = useAROptions();
+  const { cameraBackdrop, backdropStream, registerBackdropVideo } = useAROptions();
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const visible = cameraBackdrop !== 'off' && backdropStream !== null;
+
+  const setVideoRef = useCallback(
+    (el: HTMLVideoElement | null) => {
+      videoRef.current = el;
+      registerBackdropVideo(el);
+    },
+    [registerBackdropVideo],
+  );
 
   useEffect(() => {
     const video = videoRef.current;
@@ -31,25 +39,24 @@ export function CameraBackdropLayer() {
   if (!visible) return null;
 
   return (
-    <div
-      aria-hidden="true"
-      data-testid="camera-backdrop-layer"
-      className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[#070b11]"
-    >
+    <>
       <video
-        ref={videoRef}
+        ref={setVideoRef}
         autoPlay
         playsInline
         muted
+        aria-hidden="true"
+        data-testid="camera-backdrop-layer"
         style={{
           transform: cameraBackdrop === 'front' ? 'scaleX(-1)' : 'scaleX(1)',
         }}
-        className="h-full w-full object-cover"
+        className="pointer-events-none fixed inset-0 z-0 h-full w-full object-cover"
       />
       <div
-        className="absolute inset-0"
-        style={{ backgroundColor: 'rgba(7, 11, 17, 0.22)' }}
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-[1]"
+        style={{ backgroundColor: 'rgba(0, 0, 0, 0.14)' }}
       />
-    </div>
+    </>
   );
 }

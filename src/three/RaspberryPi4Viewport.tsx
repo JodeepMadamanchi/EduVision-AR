@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
@@ -228,7 +229,7 @@ export function RaspberryPi4Viewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
 
   const explodedRef = useRef(exploded);
   explodedRef.current = exploded;
@@ -250,6 +251,8 @@ export function RaspberryPi4Viewport({
   xRayRef.current = xRay;
   const dropInRef = useRef(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const mountedResetTokenRef = useRef(resetViewToken);
 
@@ -262,6 +265,7 @@ export function RaspberryPi4Viewport({
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -915,6 +919,9 @@ export function RaspberryPi4Viewport({
         if (dropIn.step(now, piRoot, reticle)) {
           stillAnimating = true;
         }
+        if (stepLiveArBob(now, piRoot, liveArActiveRef.current && !isSoftwareGl, 0)) {
+          stillAnimating = true;
+        }
 
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
@@ -981,6 +988,13 @@ export function RaspberryPi4Viewport({
           dropIn.resetImmediate(piRoot, reticle);
           requestRender();
         }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), piRoot, false, 0);
+        }
+        requestRender();
       },
     };
 
@@ -1155,6 +1169,10 @@ export function RaspberryPi4Viewport({
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();

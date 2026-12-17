@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Hand } from 'lucide-react';
+import { Camera, Hand, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useAROptions } from './ar/AROptionsContext';
 import { AROptionsMenu } from './ar/AROptionsMenu';
 import { CameraBackdropLayer } from './ar/CameraBackdropLayer';
@@ -72,6 +72,14 @@ export default function App() {
     errorMessage: handError,
     toggle: toggleHandControl,
     turnOff: dismissHandError,
+    liveArActive,
+    liveArLoading,
+    liveArError,
+    toggleLiveAr,
+    exitLiveAr,
+    flipLiveArCamera,
+    clearLiveArError,
+    triggerReset,
   } = useHandControl();
 
   const isBfs = activeModelId === 'bfs';
@@ -283,9 +291,43 @@ export default function App() {
           })}
         </nav>
 
-        {/* Top-Right: Hand Control + AR Options + Explode/Assemble */}
+        {/* Top-Right: Live AR + Hand Control + AR Options + Explode/Assemble */}
         <div className="pointer-events-none flex shrink-0 flex-col items-end gap-2">
           <div className="pointer-events-none flex flex-wrap items-center justify-end gap-1.5">
+            <div className="pointer-events-auto relative flex flex-col items-end">
+              <button
+                type="button"
+                aria-pressed={liveArActive}
+                onClick={toggleLiveAr}
+                className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 sm:text-[13px] ${
+                  liveArActive
+                    ? 'border-sky-400/60 bg-sky-500/20 text-sky-200 font-semibold'
+                    : liveArLoading
+                      ? 'border-amber-400/40 bg-[#11161f]/95 text-amber-200'
+                      : 'border-white/10 bg-[#11161f]/95 text-slate-300 hover:bg-white/8 hover:text-white'
+                }`}
+              >
+                <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {liveArLoading ? 'Live AR...' : 'Live AR'}
+              </button>
+              {liveArError && (
+                <div
+                  role="alert"
+                  className="mt-1.5 flex max-w-[260px] items-center gap-2 rounded-lg border border-rose-400/35 bg-[#11161f]/95 px-2.5 py-1 text-[11px] text-rose-200 shadow-lg"
+                >
+                  <span>{liveArError}</span>
+                  <button
+                    type="button"
+                    onClick={clearLiveArError}
+                    aria-label="Dismiss Live AR error"
+                    className="shrink-0 cursor-pointer text-rose-300 hover:text-white"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="pointer-events-auto relative flex flex-col items-end">
               <button
                 type="button"
@@ -1053,6 +1095,54 @@ export default function App() {
             {selectedPart.role}
           </p>
         </section>
+      )}
+
+      {/* Bottom-Center: Compact frosted-glass pill bar while Live AR is active (z-30) */}
+      {liveArActive && (
+        <div
+          role="toolbar"
+          aria-label="Live AR controls"
+          style={{
+            bottom:
+              selectedPart && !isBrain && !isLathe && !isArduino && !isEsp32 && !isDrilling
+                ? 'calc(6.25rem + env(safe-area-inset-bottom, 0px))'
+                : isBfs || isDfs
+                  ? 'calc(5rem + env(safe-area-inset-bottom, 0px))'
+                  : isBrain
+                    ? 'calc(3.5rem + env(safe-area-inset-bottom, 0px))'
+                    : 'calc(1rem + env(safe-area-inset-bottom, 0px))',
+          }}
+          className="pointer-events-auto fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-[#11161f]/82 p-1 shadow-2xl backdrop-blur-md"
+        >
+          <button
+            type="button"
+            disabled={liveArLoading}
+            onClick={flipLiveArCamera}
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 ${liveArLoading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Flip
+          </button>
+          <button
+            type="button"
+            onClick={triggerReset}
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={exitLiveAr}
+            className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-white/10 px-3.5 py-1 text-xs font-semibold text-slate-100 transition-colors hover:bg-rose-500/25 hover:text-rose-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+          >
+            <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Exit AR
+          </button>
+        </div>
       )}
     </main>
   );

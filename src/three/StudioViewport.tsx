@@ -6,6 +6,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import { getModelSpec, type HardwareModelId } from '../hardware/catalog';
@@ -69,7 +70,7 @@ export function StudioViewport({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
 
   // Refs synced from React props so the WebGL lifecycle mounts only once
   const onSelectPartRef = useRef(onSelectPart);
@@ -92,6 +93,8 @@ export function StudioViewport({
   xRayRef.current = xRay;
   const dropInRef = useRef<boolean>(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef<boolean>(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   // Imperative bridge exposed to prop-sync effects
   const controllerRef = useRef<{
@@ -104,6 +107,7 @@ export function StudioViewport({
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
     smoothResetView: () => void;
   } | null>(null);
 
@@ -371,6 +375,9 @@ export function StudioViewport({
         if (dropIn.step(now, activeModel.root, reticle)) {
           stillAnimating = true;
         }
+        if (stepLiveArBob(now, activeModel.root, liveArActiveRef.current && !isSoftwareGl, 0)) {
+          stillAnimating = true;
+        }
 
         controls.update();
         renderer.render(scene, camera);
@@ -485,6 +492,13 @@ export function StudioViewport({
           dropIn.resetImmediate(activeModel.root, reticle);
           requestRender();
         }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), activeModel.root, false, 0);
+        }
+        requestRender();
       },
       smoothResetView: () => {
         cameraAnimating = false;
@@ -685,6 +699,10 @@ export function StudioViewport({
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();

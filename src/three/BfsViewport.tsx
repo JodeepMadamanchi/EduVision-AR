@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
@@ -165,7 +166,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
   const [waveSpeed, setWaveSpeed] = useState<number>(1.2);
   const [hud, setHud] = useState<BfsHudState>({
     playing: false,
@@ -187,6 +188,8 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
   xRayRef.current = xRay;
   const dropInRef = useRef(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const controllerRef = useRef<{
     togglePlay: () => void;
@@ -195,6 +198,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
     smoothResetView: () => void;
   } | null>(null);
 
@@ -702,6 +706,9 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
         if (dropIn.step(now, graphGroup, reticle)) {
           stillAnimating = true;
         }
+        if (stepLiveArBob(now, graphGroup, liveArActiveRef.current && !isSoftwareGl, 0)) {
+          stillAnimating = true;
+        }
 
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
@@ -764,6 +771,13 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
           dropIn.resetImmediate(graphGroup, reticle);
           requestRender();
         }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), graphGroup, false, 0);
+        }
+        requestRender();
       },
       smoothResetView: () => {
         smoothReset.start(camera, controls, defaultCamPos, defaultCamTarget, isSoftwareGl);
@@ -919,6 +933,10 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();

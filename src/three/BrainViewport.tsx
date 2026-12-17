@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
@@ -786,7 +787,7 @@ export function BrainViewport({
   const onSelectedRegionChangeRef = useRef(onSelectedRegionChange);
   onSelectedRegionChangeRef.current = onSelectedRegionChange;
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
 
   const floorReticleRef = useRef(floorReticle);
   floorReticleRef.current = floorReticle;
@@ -794,6 +795,8 @@ export function BrainViewport({
   xRayRef.current = xRay;
   const dropInRef = useRef(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const controllerRef = useRef<{
     applyMode: (m: BrainVisualMode) => void;
@@ -809,6 +812,7 @@ export function BrainViewport({
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
     loadCustomFile: (file: File, slot: 'A' | 'B') => Promise<void>;
   } | null>(null);
 
@@ -1079,6 +1083,12 @@ export function BrainViewport({
       syncDropIn: (enabled: boolean) => {
         if (!enabled) {
           dropIn.resetImmediate(brainRoot, reticle);
+        }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), brainRoot, false, 0);
         }
       },
       loadCustomFile: async (file: File, slot: 'A' | 'B') => {
@@ -1380,6 +1390,7 @@ export function BrainViewport({
       const nowMs = performance.now();
       smoothReset.step(nowMs, camera, controls);
       dropIn.step(nowMs, brainRoot, reticle);
+      stepLiveArBob(nowMs, brainRoot, liveArActiveRef.current && !isSoftwareGl, 0);
 
       controls.update();
       renderer.render(scene, camera);
@@ -1474,6 +1485,10 @@ export function BrainViewport({
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();

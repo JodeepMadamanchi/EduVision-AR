@@ -9,7 +9,7 @@ function isStreamLive(stream: MediaStream | null): stream is MediaStream {
   return stream.getVideoTracks().some((t) => t.readyState === 'live');
 }
 
-function stopStreamTracks(stream: MediaStream | null): void {
+export function stopStreamTracks(stream: MediaStream | null): void {
   if (!stream) return;
   for (const track of stream.getTracks()) {
     track.stop();
@@ -83,6 +83,14 @@ export function releaseFrontCameraStream(consumer: FrontCameraConsumer): void {
   }
 }
 
+export function releaseAllFrontCameraStreams(): void {
+  frontConsumers.clear();
+  if (frontStream) {
+    stopStreamTracks(frontStream);
+    frontStream = null;
+  }
+}
+
 export function hasFrontCameraConsumer(consumer: FrontCameraConsumer): boolean {
   return frontConsumers.has(consumer);
 }
@@ -113,6 +121,8 @@ export async function acquireRearCameraStream(): Promise<MediaStream> {
 
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
+      width: { ideal: 640 },
+      height: { ideal: 480 },
       facingMode: { ideal: 'environment' },
     },
     audio: false,

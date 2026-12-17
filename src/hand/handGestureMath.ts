@@ -60,9 +60,10 @@ export function dist2D(a: { x: number; y: number }, b: { x: number; y: number })
 export function evaluateHandLandmark(
   rawLandmarks: LandmarkPoint[],
   wasPinched: boolean,
+  mirrorX = true,
 ): HandTrackingSnapshot {
   const mirroredLandmarks = rawLandmarks.map((pt) => ({
-    x: 1 - pt.x,
+    x: mirrorX ? 1 - pt.x : pt.x,
     y: pt.y,
     z: pt.z,
   }));
@@ -99,6 +100,7 @@ export function evaluateHandLandmark(
 export function processHandGestures(
   rawHands: LandmarkPoint[][],
   state: GestureProcessorState,
+  mirrorX = true,
 ): {
   snapshots: HandTrackingSnapshot[];
   uiMode: HandGestureMode;
@@ -108,7 +110,7 @@ export function processHandGestures(
   const snapshots: HandTrackingSnapshot[] = [];
 
   for (let i = 0; i < count; i++) {
-    const snap = evaluateHandLandmark(rawHands[i], state.handPinched[i]);
+    const snap = evaluateHandLandmark(rawHands[i], state.handPinched[i], mirrorX);
     state.handPinched[i] = snap.pinched;
     snapshots.push(snap);
   }

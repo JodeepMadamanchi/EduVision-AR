@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
@@ -88,7 +89,7 @@ export function IcEngineViewport({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
 
   const runningRef = useRef(running);
   runningRef.current = running;
@@ -116,6 +117,8 @@ export function IcEngineViewport({
   xRayRef.current = xRay;
   const dropInRef = useRef(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const controllerRef = useRef<{
     setRunning: (nextRunning: boolean) => void;
@@ -127,6 +130,7 @@ export function IcEngineViewport({
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
   } | null>(null);
 
   const mountedResetTokenRef = useRef(resetToken);
@@ -694,6 +698,9 @@ export function IcEngineViewport({
         if (dropIn.step(now, engineRoot, reticle)) {
           stillAnimating = true;
         }
+        if (stepLiveArBob(now, engineRoot, liveArActiveRef.current && !isSoftwareGl, 0)) {
+          stillAnimating = true;
+        }
 
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
@@ -764,6 +771,13 @@ export function IcEngineViewport({
           dropIn.resetImmediate(engineRoot, reticle);
           requestRender();
         }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), engineRoot, false, 0);
+        }
+        requestRender();
       },
     };
 
@@ -942,6 +956,10 @@ export function IcEngineViewport({
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();

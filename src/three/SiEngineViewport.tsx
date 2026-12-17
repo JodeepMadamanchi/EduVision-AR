@@ -90,7 +90,7 @@ const PART_DESCRIPTIONS: Record<string, { title: string; text: string }> = {
 
 export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const { cameraBackdrop, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, dropInAnimation, liveArActive } = useAROptions();
 
   const [playing, setPlaying] = useState<boolean>(true);
   const [speed, setSpeed] = useState<number>(1.0);
@@ -100,6 +100,8 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
 
   const backdropActiveRef = useRef(cameraBackdrop !== 'off');
   backdropActiveRef.current = cameraBackdrop !== 'off';
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const simRef = useRef({
     angle: 0,
@@ -189,6 +191,7 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
     let lastTs = performance.now();
     let lastHudSync = 0;
 
+    let liveBobPx = 0;
     const project = (x: number, y: number, z: number): [number, number] => {
       const { viewRot, viewTilt, W, H } = simRef.current;
       const c = Math.cos(viewRot);
@@ -198,7 +201,7 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
       const ct = Math.cos(viewTilt);
       return [
         W * 0.51 + xx * 83,
-        H * 0.55 - y * 83 + zz * ct * 28 + Math.sin(viewTilt) * y * 8,
+        H * 0.55 + liveBobPx - y * 83 + zz * ct * 28 + Math.sin(viewTilt) * y * 8,
       ];
     };
 
@@ -311,6 +314,7 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
       const theta = (normAngle * Math.PI) / 180;
 
       ctx.clearRect(0, 0, W, H);
+      liveBobPx = liveArActiveRef.current ? Math.sin(now * 0.0022) * 4.5 : 0;
 
       // Subtle atmospheric canvas background gradient (skipped when Camera Backdrop is active)
       if (!backdropActiveRef.current) {
@@ -330,16 +334,16 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
 
       ctx.save();
       if (sim.zoom !== 1) {
-        ctx.translate(W * 0.51, H * 0.55);
+        ctx.translate(W * 0.51, H * 0.55 + liveBobPx);
         ctx.scale(sim.zoom, sim.zoom);
-        ctx.translate(-W * 0.51, -H * 0.55);
+        ctx.translate(-W * 0.51, -(H * 0.55 + liveBobPx));
       }
 
       // 1. Ground shadow ellipse
       ctx.save();
       ctx.beginPath();
       ctx.ellipse(W * 0.51, H * 0.79, 160, 30, 0, 0, Math.PI * 2);
-      ctx.fillStyle = '#08111a';
+      ctx.fillStyle = backdropActiveRef.current ? 'rgba(8, 17, 26, 0.35)' : '#08111a';
       ctx.fill();
       ctx.restore();
 

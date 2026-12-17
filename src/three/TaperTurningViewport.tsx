@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useAROptions } from '../ar/AROptionsContext';
 import { createDropInAnimator } from '../ar/dropInAnimation';
 import { createFloorReticle } from '../ar/floorReticle';
+import { stepLiveArBob } from '../ar/liveArBob';
 import { createSmoothResetController } from '../ar/smoothReset';
 import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import {
@@ -86,7 +87,7 @@ export function TaperTurningViewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
-  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation, liveArActive } = useAROptions();
 
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -103,6 +104,8 @@ export function TaperTurningViewport({
   xRayRef.current = xRay;
   const dropInRef = useRef(dropInAnimation);
   dropInRef.current = dropInAnimation;
+  const liveArActiveRef = useRef(liveArActive);
+  liveArActiveRef.current = liveArActive;
 
   const controllerRef = useRef<{
     syncPlaying: (nextPlaying: boolean) => void;
@@ -111,6 +114,7 @@ export function TaperTurningViewport({
     syncFloorReticle: (visible: boolean) => void;
     syncXRay: (enabled: boolean) => void;
     syncDropIn: (enabled: boolean) => void;
+    syncLiveAr: (active: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -656,6 +660,9 @@ export function TaperTurningViewport({
         if (dropIn.step(now, taperRoot, reticle)) {
           stillAnimating = true;
         }
+        if (stepLiveArBob(now, taperRoot, liveArActiveRef.current && !isSoftwareGl, 0)) {
+          stillAnimating = true;
+        }
 
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
@@ -709,6 +716,13 @@ export function TaperTurningViewport({
           dropIn.resetImmediate(taperRoot, reticle);
           requestRender();
         }
+      },
+      syncLiveAr: (active: boolean) => {
+        liveArActiveRef.current = active;
+        if (!active) {
+          stepLiveArBob(performance.now(), taperRoot, false, 0);
+        }
+        requestRender();
       },
     };
 
@@ -807,6 +821,10 @@ export function TaperTurningViewport({
   useEffect(() => {
     controllerRef.current?.syncDropIn(dropInAnimation);
   }, [dropInAnimation]);
+
+  useEffect(() => {
+    controllerRef.current?.syncLiveAr(liveArActive);
+  }, [liveArActive]);
 
   useHandResetListener(() => {
     controllerRef.current?.smoothResetView();
