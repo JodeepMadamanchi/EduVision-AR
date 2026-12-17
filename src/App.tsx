@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Hand } from 'lucide-react';
+import { Hand } from 'lucide-react';
 import { useAROptions } from './ar/AROptionsContext';
 import { AROptionsMenu } from './ar/AROptionsMenu';
 import { CameraBackdropLayer } from './ar/CameraBackdropLayer';
 import { useHandControl } from './hand/HandControlContext';
 import { HARDWARE_MODELS, type HardwareModelId } from './hardware/catalog';
 import { resolvePartMetadata } from './hardware/kinematics';
-import { useInstallPrompt } from './pwa/useInstallPrompt';
 import { ArduinoUnoViewport } from './three/ArduinoUnoViewport';
 import { BfsViewport } from './three/BfsViewport';
 import { BrainViewport } from './three/BrainViewport';
@@ -74,38 +73,6 @@ export default function App() {
     toggle: toggleHandControl,
     turnOff: dismissHandError,
   } = useHandControl();
-  const installWrapperRef = useRef<HTMLDivElement | null>(null);
-  const {
-    canInstall,
-    showInstallHint,
-    installHintText,
-    diagnosticText,
-    install: handleInstallClick,
-    dismissInstallHint,
-  } = useInstallPrompt();
-
-  useEffect(() => {
-    if (!showInstallHint) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (
-        installWrapperRef.current &&
-        !installWrapperRef.current.contains(e.target as Node)
-      ) {
-        dismissInstallHint();
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        dismissInstallHint();
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [dismissInstallHint, showInstallHint]);
 
   const isBfs = activeModelId === 'bfs';
   const isDfs = activeModelId === 'dfs';
@@ -316,49 +283,9 @@ export default function App() {
           })}
         </nav>
 
-        {/* Top-Right: Install App + Hand Control + Explode/Assemble */}
+        {/* Top-Right: Hand Control + AR Options + Explode/Assemble */}
         <div className="pointer-events-none flex shrink-0 flex-col items-end gap-2">
           <div className="pointer-events-none flex flex-wrap items-center justify-end gap-1.5">
-            {canInstall && (
-              <div ref={installWrapperRef} className="pointer-events-auto relative">
-                <button
-                  type="button"
-                  aria-expanded={showInstallHint}
-                  onClick={() => {
-                    void handleInstallClick();
-                  }}
-                  className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-white/12 bg-[#11161f]/95 px-3.5 py-1.5 text-xs font-medium text-slate-200 shadow-lg transition-colors duration-150 hover:border-sky-400/50 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 sm:text-[13px]"
-                >
-                  <Download className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                  Install App
-                </button>
-                {showInstallHint && (
-                  <div
-                    role="dialog"
-                    aria-label="Install instructions"
-                    className="absolute right-0 top-full z-30 mt-2 w-64 rounded-xl border border-white/14 bg-[#11161f]/98 px-3 py-2.5 text-xs leading-relaxed text-slate-200 shadow-2xl"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span>{installHintText}</span>
-                      <button
-                        type="button"
-                        onClick={dismissInstallHint}
-                        aria-label="Dismiss install hint"
-                        className="shrink-0 cursor-pointer text-slate-400 hover:text-white"
-                      >
-                        ×
-                      </button>
-                    </div>
-                    {diagnosticText && (
-                      <p className="mt-1.5 border-t border-white/10 pt-1.5 text-[10.5px] text-slate-400">
-                        {diagnosticText}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
             <div className="pointer-events-auto relative flex flex-col items-end">
               <button
                 type="button"
