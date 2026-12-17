@@ -1,0 +1,8 @@
+{
+  "name": "3D Hardware & IoT Explorer",
+  "description": "Interactive 3D studio for exploring hardware, engines, human anatomy, graph algorithms, and AI architectures with explode views and part inspection-EduVisionAR",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
