@@ -265,3 +265,33 @@ export function applyThreeOrbitGesture(
   camera.position.copy(controls.target).add(_offset);
   controls.update();
 }
+
+const OPEN_PALM_FINGER_PAIRS: ReadonlyArray<readonly [number, number]> = [
+  [8, 6],
+  [12, 10],
+  [16, 14],
+  [20, 18],
+];
+
+export function isOpenPalm(landmarks: LandmarkPoint[]): boolean {
+  if (landmarks.length < 21) return false;
+  const wrist = landmarks[0];
+  const thumbTip = landmarks[4];
+  const indexMcp = landmarks[5];
+  const middleMcp = landmarks[9];
+
+  const palmSize = dist2D(wrist, middleMcp);
+  if (palmSize < 0.01) return false;
+
+  for (const [tipIdx, pipIdx] of OPEN_PALM_FINGER_PAIRS) {
+    const tipDist = dist2D(wrist, landmarks[tipIdx]);
+    const pipDist = dist2D(wrist, landmarks[pipIdx]);
+    if (!(tipDist > pipDist * 1.15)) {
+      return false;
+    }
+  }
+
+  const thumbDist = dist2D(thumbTip, indexMcp);
+  return thumbDist > palmSize * 0.45;
+}
+

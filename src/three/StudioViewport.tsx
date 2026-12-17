@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
 import { getModelSpec, type HardwareModelId } from '../hardware/catalog';
 import type { TraversalState } from '../hardware/graphTraversal';
 import {
@@ -10,7 +15,10 @@ import {
   isClickGesture,
   stepExplodeProgress,
 } from '../hardware/kinematics';
-import { useHandControl } from '../hand/HandControlContext';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 import { setPartHighlight } from './materials';
 import { buildHardwareModel, disposeBuiltModel } from './models';
@@ -61,6 +69,7 @@ export function StudioViewport({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   // Refs synced from React props so the WebGL lifecycle mounts only once
   const onSelectPartRef = useRef(onSelectPart);
@@ -75,6 +84,15 @@ export function StudioViewport({
   const traversalStateRef = useRef<TraversalState | null>(traversalState);
   const animationPlayingRef = useRef<boolean>(animationPlaying);
 
+  const backdropActiveRef = useRef<boolean>(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
+  const floorReticleRef = useRef<boolean>(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef<boolean>(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef<boolean>(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   // Imperative bridge exposed to prop-sync effects
   const controllerRef = useRef<{
     switchModel: (nextId: HardwareModelId) => void;
@@ -82,6 +100,11 @@ export function StudioViewport({
     syncSelectedPart: (nextPartId: string | null) => void;
     syncTraversalState: (nextState: TraversalState | null) => void;
     syncAnimationPlaying: (playing: boolean) => void;
+    syncBackdrop: (active: boolean) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
+    smoothResetView: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -94,6 +117,7 @@ export function StudioViewport({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -115,8 +139,14 @@ export function StudioViewport({
 
     const scene = new THREE.Scene();
     const bgHex = 0x0b0e14;
-    scene.background = new THREE.Color(bgHex);
-    scene.fog = new THREE.FogExp2(bgHex, 0.032);
+    const studioBackground = new THREE.Color(bgHex);
+    const studioFog = new THREE.FogExp2(bgHex, 0.032);
+    scene.background = backdropActiveRef.current ? null : studioBackground;
+    scene.fog = backdropActiveRef.current ? null : studioFog;
+    renderer.setClearColor(
+      backdropActiveRef.current ? 0x000000 : bgHex,
+      backdropActiveRef.current ? 0 : 1,
+    );
 
     // Mandatory studio environment map for metallic PCBs, gold pins & aluminum heat spreaders
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -187,6 +217,7 @@ export function StudioViewport({
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.position.y = -0.04;
+    floorMesh.visible = !backdropActiveRef.current;
     scene.add(floorMesh);
 
     const contactTex = createContactShadowTexture(maxAnisotropy);
@@ -201,6 +232,15 @@ export function StudioViewport({
     const contactShadowMesh = new THREE.Mesh(contactGeo, contactMat);
     contactShadowMesh.position.y = -0.015;
     scene.add(contactShadowMesh);
+
+    // Optional AR helpers (Floor Reticle, X-Ray, Smooth Reset, Drop-In)
+    const reticle = createFloorReticle(2.4);
+    reticle.group.visible = floorReticleRef.current;
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
 
     // Active model & animation state
     let activeModel: BuiltHardwareModel = buildHardwareModel(
@@ -230,6 +270,13 @@ export function StudioViewport({
     applyExplodeProgress(explodeProgress);
     if (traversalStateRef.current) {
       activeModel.updateTraversal?.(traversalStateRef.current);
+    }
+    reticle.positionBelowObject(activeModel.root, 0.035);
+    if (xRayRef.current) {
+      applyXRayToObject(activeModel.root, true, xraySavedMap);
+    }
+    if (dropInRef.current) {
+      dropIn.trigger(activeModel.root, reticle);
     }
 
     if (!isSoftwareGl) {
@@ -318,6 +365,13 @@ export function StudioViewport({
           }
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, activeModel.root, reticle)) {
+          stillAnimating = true;
+        }
+
         controls.update();
         renderer.render(scene, camera);
 
@@ -369,10 +423,20 @@ export function StudioViewport({
           }
         }
         syncHighlight(selectedPartIdRef.current);
+        reticle.positionBelowObject(activeModel.root, 0.035);
+        if (xRayRef.current) {
+          applyXRayToObject(activeModel.root, true, xraySavedMap);
+        }
+        if (dropInRef.current) {
+          dropIn.trigger(activeModel.root, reticle);
+        } else {
+          dropIn.resetImmediate(activeModel.root, reticle);
+        }
 
         const nextSpec = getModelSpec(nextId);
         _camGoalPos.set(...nextSpec.camera.position);
         _camGoalTarget.set(...nextSpec.camera.target);
+        smoothReset.cancel();
         cameraAnimating = !isSoftwareGl;
         if (isSoftwareGl) {
           camera.position.copy(_camGoalPos);
@@ -401,11 +465,45 @@ export function StudioViewport({
         lastTimestamp = performance.now();
         requestRender();
       },
+      syncBackdrop: (active: boolean) => {
+        scene.background = active ? null : studioBackground;
+        scene.fog = active ? null : studioFog;
+        floorMesh.visible = !active;
+        renderer.setClearColor(active ? 0x000000 : bgHex, active ? 0 : 1);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(activeModel.root, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(activeModel.root, reticle);
+          requestRender();
+        }
+      },
+      smoothResetView: () => {
+        cameraAnimating = false;
+        const spec = getModelSpec(modelIdRef.current);
+        smoothReset.start(
+          camera,
+          controls,
+          new THREE.Vector3(...spec.camera.position),
+          new THREE.Vector3(...spec.camera.target),
+          isSoftwareGl,
+        );
+        requestRender();
+      },
     };
 
     // OrbitControls events
     const onControlsStart = () => {
       cameraAnimating = false;
+      smoothReset.cancel();
     };
     const onControlsChange = () => {
       requestRender();
@@ -414,6 +512,7 @@ export function StudioViewport({
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
       cameraAnimating = false;
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -523,6 +622,7 @@ export function StudioViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       disposeBuiltModel(activeModel);
       floorGeo.dispose();
       floorMat.dispose();
@@ -570,8 +670,32 @@ export function StudioViewport({
     controllerRef.current?.syncAnimationPlaying(animationPlaying);
   }, [animationPlaying]);
 
+  useEffect(() => {
+    controllerRef.current?.syncBackdrop(cameraBackdrop !== 'off');
+  }, [cameraBackdrop]);
+
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
   return (
-    <div className="relative w-full h-full bg-[#0b0e14]">
+    <div
+      className={`relative z-10 w-full h-full ${
+        cameraBackdrop !== 'off' ? 'bg-transparent' : 'bg-[#0b0e14]'
+      }`}
+    >
       <div
         ref={mountRef}
         data-testid="three-viewport"

@@ -8,8 +8,14 @@ import {
   type ReactNode,
 } from 'react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+import { useAROptions } from '../ar/AROptionsContext';
+import {
+  acquireFrontCameraStream,
+  releaseFrontCameraStream,
+} from '../ar/cameraStreamPool';
 import {
   createGestureProcessorState,
+  isOpenPalm,
   processHandGestures,
   type HandGestureDelta,
   type HandGestureMode,
@@ -19,6 +25,10 @@ import {
 export type HandControlStatus = 'off' | 'loading' | 'active' | 'error';
 
 type GestureListener = (delta: HandGestureDelta) => void;
+type ResetListener = () => void;
+
+const OPEN_PALM_HOLD_MS = 1000;
+const OPEN_PALM_COOLDOWN_MS = 1500;
 
 interface HandControlContextValue {
   status: HandControlStatus;
@@ -27,6 +37,7 @@ interface HandControlContextValue {
   toggle: () => void;
   turnOff: () => void;
   registerGestureListener: (listener: GestureListener) => () => void;
+  registerResetListener: (listener: ResetListener) => () => void;
 }
 
 const MEDIAPIPE_WASM_URL =
@@ -105,31 +116,59 @@ function drawSkeletonPreview(
 }
 
 export function HandControlProvider({ children }: { children: ReactNode }) {
+  const { openPalmReset } = useAROptions();
   const [status, setStatus] = useState<HandControlStatus>('off');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [gestureMode, setGestureMode] = useState<HandGestureMode>('READY');
+  const [holdingOpenPalm, setHoldingOpenPalm] = useState<boolean>(false);
+
+  const openPalmResetRef = useRef(openPalmReset);
+  openPalmResetRef.current = openPalmReset;
+
+  const holdingOpenPalmRef = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const palmBarFillRef = useRef<HTMLDivElement | null>(null);
   const listenersRef = useRef<Set<GestureListener>>(new Set());
+  const resetListenersRef = useRef<Set<ResetListener>>(new Set());
 
   const sessionRef = useRef<{
     active: boolean;
     rafId: number;
-    stream: MediaStream | null;
     landmarker: HandLandmarker | null;
     lastVideoTime: number;
     gestureState: ReturnType<typeof createGestureProcessorState>;
     uiMode: HandGestureMode;
+    palmHoldStartMs: number | null;
+    palmCooldownUntilMs: number;
   }>({
     active: false,
     rafId: 0,
-    stream: null,
     landmarker: null,
     lastVideoTime: -1,
     gestureState: createGestureProcessorState(),
     uiMode: 'READY',
+    palmHoldStartMs: null,
+    palmCooldownUntilMs: 0,
   });
+
+  const cancelPalmHold = useCallback(() => {
+    sessionRef.current.palmHoldStartMs = null;
+    if (palmBarFillRef.current) {
+      palmBarFillRef.current.style.transform = 'scaleX(0)';
+    }
+    if (holdingOpenPalmRef.current) {
+      holdingOpenPalmRef.current = false;
+      setHoldingOpenPalm(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!openPalmReset) {
+      cancelPalmHold();
+    }
+  }, [cancelPalmHold, openPalmReset]);
 
   const cleanupTracking = useCallback(() => {
     const s = sessionRef.current;
@@ -146,12 +185,7 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
       }
       s.landmarker = null;
     }
-    if (s.stream) {
-      for (const track of s.stream.getTracks()) {
-        track.stop();
-      }
-      s.stream = null;
-    }
+    releaseFrontCameraStream('hand-control');
     const video = videoRef.current;
     if (video) {
       video.pause();
@@ -165,6 +199,13 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
     s.lastVideoTime = -1;
     s.gestureState = createGestureProcessorState();
     s.uiMode = 'READY';
+    s.palmHoldStartMs = null;
+    s.palmCooldownUntilMs = 0;
+    if (palmBarFillRef.current) {
+      palmBarFillRef.current.style.transform = 'scaleX(0)';
+    }
+    holdingOpenPalmRef.current = false;
+    setHoldingOpenPalm(false);
     setGestureMode('READY');
   }, []);
 
@@ -182,28 +223,12 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
     setStatus('loading');
 
     try {
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia
-      ) {
-        throw new Error('Camera access is unavailable in this browser.');
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          facingMode: 'user',
-        },
-        audio: false,
-      });
+      const stream = await acquireFrontCameraStream('hand-control');
 
       if (!s.active) {
-        for (const t of stream.getTracks()) t.stop();
+        releaseFrontCameraStream('hand-control');
         return;
       }
-      s.stream = stream;
 
       const video = videoRef.current;
       if (!video) {
@@ -261,7 +286,8 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
 
         if (vid.readyState >= 2 && vid.currentTime !== s.lastVideoTime) {
           s.lastVideoTime = vid.currentTime;
-          const result = s.landmarker.detectForVideo(vid, performance.now());
+          const nowMs = performance.now();
+          const result = s.landmarker.detectForVideo(vid, nowMs);
           const { snapshots, uiMode, delta } = processHandGestures(
             result.landmarks ?? [],
             s.gestureState,
@@ -281,6 +307,42 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
               listener(delta);
             }
           }
+
+          // Optional Open Palm Reset (1.0s hold + 1.5s cooldown; reuses existing HandLandmarker)
+          const canCheckPalm =
+            openPalmResetRef.current &&
+            uiMode === 'READY' &&
+            nowMs >= s.palmCooldownUntilMs &&
+            snapshots.some(
+              (hand) => !hand.pinched && isOpenPalm(hand.mirroredLandmarks),
+            );
+
+          if (canCheckPalm) {
+            if (s.palmHoldStartMs === null) {
+              s.palmHoldStartMs = nowMs;
+            }
+            const progress = Math.min(
+              1,
+              (nowMs - s.palmHoldStartMs) / OPEN_PALM_HOLD_MS,
+            );
+            if (!holdingOpenPalmRef.current) {
+              holdingOpenPalmRef.current = true;
+              setHoldingOpenPalm(true);
+            }
+            if (palmBarFillRef.current) {
+              palmBarFillRef.current.style.transform = `scaleX(${progress.toFixed(3)})`;
+            }
+
+            if (progress >= 1) {
+              for (const resetListener of resetListenersRef.current) {
+                resetListener();
+              }
+              s.palmCooldownUntilMs = nowMs + OPEN_PALM_COOLDOWN_MS;
+              cancelPalmHold();
+            }
+          } else if (s.palmHoldStartMs !== null || holdingOpenPalmRef.current) {
+            cancelPalmHold();
+          }
         }
 
         s.rafId = requestAnimationFrame(tick);
@@ -298,7 +360,7 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
       setErrorMessage(friendly);
       setStatus('error');
     }
-  }, [cleanupTracking]);
+  }, [cancelPalmHold, cleanupTracking]);
 
   const toggle = useCallback(() => {
     if (status === 'loading' || status === 'active') {
@@ -312,6 +374,13 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
     listenersRef.current.add(listener);
     return () => {
       listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const registerResetListener = useCallback((listener: ResetListener) => {
+    resetListenersRef.current.add(listener);
+    return () => {
+      resetListenersRef.current.delete(listener);
     };
   }, []);
 
@@ -330,6 +399,7 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
         toggle,
         turnOff,
         registerGestureListener,
+        registerResetListener,
       }}
     >
       {children}
@@ -363,15 +433,29 @@ export function HandControlProvider({ children }: { children: ReactNode }) {
           />
           <span
             className={`absolute bottom-1.5 left-2 font-mono text-[10px] font-semibold tracking-wider uppercase ${
-              gestureMode === 'ROTATE'
+              holdingOpenPalm
                 ? 'text-sky-300'
-                : gestureMode === 'ZOOM'
-                  ? 'text-amber-300'
-                  : 'text-slate-400'
+                : gestureMode === 'ROTATE'
+                  ? 'text-sky-300'
+                  : gestureMode === 'ZOOM'
+                    ? 'text-amber-300'
+                    : 'text-slate-400'
             }`}
           >
-            {gestureMode}
+            {holdingOpenPalm ? 'HOLD TO RESET' : gestureMode}
           </span>
+          {/* Thin progress bar for 1.0s Open Palm Reset hold */}
+          <div
+            className={`absolute inset-x-0 bottom-0 h-[3px] bg-white/10 transition-opacity duration-100 ${
+              holdingOpenPalm ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <div
+              ref={palmBarFillRef}
+              style={{ transform: 'scaleX(0)' }}
+              className="h-full w-full origin-left bg-sky-400"
+            />
+          </div>
         </div>
       )}
     </HandControlContext.Provider>
@@ -397,3 +481,16 @@ export function useHandGestureListener(listener: GestureListener): void {
     });
   }, [registerGestureListener]);
 }
+
+export function useHandResetListener(listener: ResetListener): void {
+  const { registerResetListener } = useHandControl();
+  const listenerRef = useRef(listener);
+  listenerRef.current = listener;
+
+  useEffect(() => {
+    return registerResetListener(() => {
+      listenerRef.current();
+    });
+  }, [registerResetListener]);
+}
+

@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 export type DrillingAssemblyId =
@@ -171,6 +179,7 @@ export function DrillingViewport({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const explodedRef = useRef(exploded);
   explodedRef.current = exploded;
@@ -184,6 +193,15 @@ export function DrillingViewport({
   const onSelectPartRef = useRef(onSelectPart);
   onSelectPartRef.current = onSelectPart;
 
+  const backdropActiveRef = useRef(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const mountedResetTokenRef = useRef(resetViewToken);
 
   const controllerRef = useRef<{
@@ -191,6 +209,11 @@ export function DrillingViewport({
     syncRunning: (nextRunning: boolean) => void;
     syncSelection: (nextPartId: string | null) => void;
     resetView: () => void;
+    smoothResetView: () => void;
+    syncBackdrop: (active: boolean) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -205,6 +228,7 @@ export function DrillingViewport({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -219,7 +243,12 @@ export function DrillingViewport({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x06090f);
+    const drillBgColor = new THREE.Color(0x06090f);
+    scene.background = backdropActiveRef.current ? null : drillBgColor;
+    renderer.setClearColor(
+      backdropActiveRef.current ? 0x000000 : 0x06090f,
+      backdropActiveRef.current ? 0 : 1,
+    );
 
     const camera = new THREE.PerspectiveCamera(
       42,
@@ -683,6 +712,22 @@ export function DrillingViewport({
     }
     applySelectionHighlight(selectedPartIdRef.current);
 
+    const reticle = createFloorReticle(2.2);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(machineRoot, 0.035, 2.2);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(machineRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(machineRoot, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -801,6 +846,13 @@ export function DrillingViewport({
           stillAnimating = true;
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, machineRoot, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -848,6 +900,7 @@ export function DrillingViewport({
         requestRender();
       },
       resetView: () => {
+        smoothReset.cancel();
         drillClock = 0;
         handleRecord.group.rotation.z = 0;
         clearChips();
@@ -857,13 +910,41 @@ export function DrillingViewport({
         controls.update();
         requestRender();
       },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncBackdrop: (active: boolean) => {
+        scene.background = active ? null : drillBgColor;
+        renderer.setClearColor(active ? 0x000000 : 0x06090f, active ? 0 : 1);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(machineRoot, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(machineRoot, reticle);
+          requestRender();
+        }
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -960,6 +1041,7 @@ export function DrillingViewport({
 
       unregisterHandGesture();
       resizeObserver.disconnect();
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -968,6 +1050,7 @@ export function DrillingViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
 
       for (const g of new Set(geometries)) {
         g.dispose();
@@ -1006,12 +1089,40 @@ export function DrillingViewport({
     controllerRef.current?.resetView();
   }, [resetViewToken]);
 
+  useEffect(() => {
+    controllerRef.current?.syncBackdrop(cameraBackdrop !== 'off');
+  }, [cameraBackdrop]);
+
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
-    <div className="relative w-full h-full min-h-[540px] flex-1 overflow-hidden bg-[#06090f]">
+    <div
+      className={`relative z-10 w-full h-full min-h-[540px] flex-1 overflow-hidden ${
+        backdropActive ? 'bg-transparent' : 'bg-[#06090f]'
+      }`}
+    >
       <div
         ref={containerRef}
         data-testid="drilling-viewport"
-        className="relative w-full h-full min-h-[540px] flex-1 overflow-hidden bg-[#06090f] select-none"
+        className={`relative w-full h-full min-h-[540px] flex-1 overflow-hidden select-none ${
+          backdropActive ? 'bg-transparent' : 'bg-[#06090f]'
+        }`}
       />
       {contextLost && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#06090f]/95 text-slate-200 text-sm">

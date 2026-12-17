@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 interface HeartViewportProps {
@@ -220,6 +228,7 @@ export function HeartViewport({
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
 
   const heartbeatRef = useRef(heartbeat);
   heartbeatRef.current = heartbeat;
@@ -227,12 +236,23 @@ export function HeartViewport({
   const showLabelsRef = useRef(showLabels);
   showLabelsRef.current = showLabels;
 
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const mountedResetTokenRef = useRef(resetViewToken);
 
   const controllerRef = useRef<{
     syncHeartbeat: (playing: boolean) => void;
     syncLabels: (visible: boolean) => void;
     resetView: () => void;
+    smoothResetView: () => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -264,6 +284,7 @@ export function HeartViewport({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.outline = 'none';
+    renderer.setClearColor(0x000000, 0);
     canvasHost.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -1097,6 +1118,22 @@ export function HeartViewport({
       }
     };
 
+    const reticle = createFloorReticle(2.3);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(heartGroup, 0.14, 2.3);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(heartGroup, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(heartGroup, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -1182,6 +1219,13 @@ export function HeartViewport({
           }
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, heartGroup, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -1218,6 +1262,7 @@ export function HeartViewport({
         requestRender();
       },
       resetView: () => {
+        smoothReset.cancel();
         if (isSoftwareGl) {
           camera.position.copy(DEFAULT_CAM_POS);
           controls.target.copy(DEFAULT_TARGET);
@@ -1232,10 +1277,30 @@ export function HeartViewport({
         resetAnimating = true;
         requestRender();
       },
+      smoothResetView: () => {
+        resetAnimating = false;
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_TARGET, isSoftwareGl);
+        requestRender();
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(heartGroup, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(heartGroup, reticle);
+          requestRender();
+        }
+      },
     };
 
     const onControlsStart = () => {
       resetAnimating = false;
+      smoothReset.cancel();
     };
     const onControlsChange = () => {
       requestRender();
@@ -1244,6 +1309,7 @@ export function HeartViewport({
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
       resetAnimating = false;
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -1289,6 +1355,7 @@ export function HeartViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       labelsLayer.replaceChildren();
 
       for (const g of new Set(geometries)) {
@@ -1324,11 +1391,33 @@ export function HeartViewport({
     controllerRef.current?.resetView();
   }, [resetViewToken]);
 
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
     <div
       ref={viewportRef}
       data-testid="heart-viewport"
-      className="relative w-full h-full min-h-[540px] flex-1 overflow-hidden bg-[radial-gradient(circle_at_50%_45%,#24191c_0%,#120c0e_65%,#090607_100%)] select-none"
+      className={`relative z-10 w-full h-full min-h-[540px] flex-1 overflow-hidden select-none ${
+        backdropActive
+          ? 'bg-transparent'
+          : 'bg-[radial-gradient(circle_at_50%_45%,#24191c_0%,#120c0e_65%,#090607_100%)]'
+      }`}
     >
       <div
         ref={canvasHostRef}

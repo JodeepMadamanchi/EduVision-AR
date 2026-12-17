@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 
 interface BfsViewportProps {
@@ -157,6 +165,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
   const [waveSpeed, setWaveSpeed] = useState<number>(1.2);
   const [hud, setHud] = useState<BfsHudState>({
     playing: false,
@@ -172,10 +181,21 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
   const waveSpeedRef = useRef(waveSpeed);
   waveSpeedRef.current = waveSpeed;
 
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
+
   const controllerRef = useRef<{
     togglePlay: () => void;
     stepOnce: () => void;
     reset: (rootId?: number) => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
+    smoothResetView: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -203,17 +223,20 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.outline = 'none';
+    renderer.setClearColor(0x000000, 0);
     containerEl.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
 
+    const defaultCamPos = new THREE.Vector3(0, 0, 15.8);
+    const defaultCamTarget = new THREE.Vector3(0, 0, 0);
     const camera = new THREE.PerspectiveCamera(
       42,
       initialWidth / initialHeight,
       0.1,
       100,
     );
-    camera.position.set(0, 0, 15.8);
+    camera.position.copy(defaultCamPos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 0, 0);
@@ -259,6 +282,9 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
       }),
     );
 
+    const graphGroup = new THREE.Group();
+    scene.add(graphGroup);
+
     const nodeGroups: THREE.Group[] = [];
     const nodeCoreMats: THREE.MeshStandardMaterial[] = [];
     const nodeRingMats: THREE.MeshStandardMaterial[] = [];
@@ -299,7 +325,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
       capMesh.position.y = 0.25;
       grp.add(capMesh);
 
-      scene.add(grp);
+      graphGroup.add(grp);
       nodeGroups.push(grp);
       nodeCoreMats.push(coreMat);
       nodeRingMats.push(ringMat);
@@ -329,7 +355,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
       const eMesh = new THREE.Mesh(eGeo, eMat);
       eMesh.position.copy(_mid);
       eMesh.quaternion.setFromUnitVectors(_up, _dir.clone().normalize());
-      scene.add(eMesh);
+      graphGroup.add(eMesh);
 
       const key = edgeKey(a, b);
       edgeMats.set(key, eMat);
@@ -338,6 +364,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
 
     // Traveling Energy Orb (pulseOrb)
     const pulseOrb = new THREE.Group();
+    pulseOrb.userData.skipXRay = true;
     const orbCoreMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
     const orbHaloMat = trackMat(
       new THREE.MeshBasicMaterial({
@@ -564,6 +591,22 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
       }
     };
 
+    const reticle = createFloorReticle(5.8);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(graphGroup, 0.35, 5.8);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(graphGroup, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(graphGroup, reticle);
+    }
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -653,6 +696,13 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
           }
         }
 
+        if (smoothReset.step(now, camera, controls)) {
+          stillAnimating = true;
+        }
+        if (dropIn.step(now, graphGroup, reticle)) {
+          stillAnimating = true;
+        }
+
         const controlsMoved = controls.update();
         if (controlsMoved && !isSoftwareGl) {
           stillAnimating = true;
@@ -701,13 +751,36 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
         resetBfs(rootId);
         requestRender();
       },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+        requestRender();
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(graphGroup, enabled, xraySavedMap);
+        requestRender();
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(graphGroup, reticle);
+          requestRender();
+        }
+      },
+      smoothResetView: () => {
+        smoothReset.start(camera, controls, defaultCamPos, defaultCamTarget, isSoftwareGl);
+        requestRender();
+      },
     };
 
+    const onControlsStart = () => {
+      smoothReset.cancel();
+    };
     const onControlsChange = () => {
       requestRender();
     };
+    controls.addEventListener('start', onControlsStart);
     controls.addEventListener('change', onControlsChange);
     const unregisterHandGesture = registerGestureListener((delta) => {
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
       requestRender();
     });
@@ -796,6 +869,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
 
       unregisterHandGesture();
       resizeObserver.disconnect();
+      controls.removeEventListener('start', onControlsStart);
       controls.removeEventListener('change', onControlsChange);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -804,6 +878,7 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
 
       for (const g of new Set(geometries)) {
         g.dispose();
@@ -833,12 +908,33 @@ export function BfsViewport({ topOffsetPx = 92 }: BfsViewportProps) {
     controllerRef.current?.reset(0);
   }, []);
 
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
+  const backdropActive = cameraBackdrop !== 'off';
+  const bgClass = backdropActive
+    ? 'bg-transparent'
+    : 'bg-[radial-gradient(circle_at_50%_45%,#0e1622_0%,#070b11_75%)]';
+
   return (
-    <div className="relative flex w-full h-full min-h-[560px] flex-1 overflow-hidden bg-[radial-gradient(circle_at_50%_45%,#0e1622_0%,#070b11_75%)]">
+    <div className={`relative z-10 flex w-full h-full min-h-[560px] flex-1 overflow-hidden ${bgClass}`}>
       <div
         ref={containerRef}
         data-testid="bfs-viewport"
-        className="relative w-full h-full min-h-[560px] flex-1 overflow-hidden bg-[radial-gradient(circle_at_50%_45%,#0e1622_0%,#070b11_75%)] select-none"
+        className={`relative w-full h-full min-h-[560px] flex-1 overflow-hidden select-none ${bgClass}`}
       />
 
       {/* BFS Controls & Telemetry HUD */}

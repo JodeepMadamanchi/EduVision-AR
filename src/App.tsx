@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Hand } from 'lucide-react';
+import { useAROptions } from './ar/AROptionsContext';
+import { AROptionsMenu } from './ar/AROptionsMenu';
+import { CameraBackdropLayer } from './ar/CameraBackdropLayer';
 import { useHandControl } from './hand/HandControlContext';
 import { HARDWARE_MODELS, type HardwareModelId } from './hardware/catalog';
 import { resolvePartMetadata } from './hardware/kinematics';
@@ -64,6 +67,7 @@ export default function App() {
   const [brainExplodePercent, setBrainExplodePercent] = useState<number>(0);
   const topHudRef = useRef<HTMLDivElement | null>(null);
   const [topHudHeight, setTopHudHeight] = useState<number>(96);
+  const { cameraBackdrop } = useAROptions();
   const {
     status: handStatus,
     errorMessage: handError,
@@ -150,11 +154,16 @@ export default function App() {
 
   return (
     <main
-      className="relative flex w-screen h-screen overflow-hidden bg-[#0b0e14]"
+      className={`relative flex w-screen h-screen overflow-hidden ${
+        cameraBackdrop !== 'off' ? 'bg-transparent' : 'bg-[#0b0e14]'
+      }`}
       data-model={activeModelId}
       data-exploded={isExploded ? 'true' : 'false'}
       data-selected-part={isBrain ? (selectedPartId ?? '') : (selectedPart?.id ?? '')}
     >
+      {/* Optional Camera Backdrop Layer (z-0, pointer-events-none) */}
+      <CameraBackdropLayer />
+
       {/* Full-Screen 3D Studio Viewport */}
       {isIcEngine ? (
         <IcEngineViewport
@@ -254,7 +263,7 @@ export default function App() {
           paddingLeft: 'calc(1rem + env(safe-area-inset-left, 0px))',
           paddingRight: 'calc(1rem + env(safe-area-inset-right, 0px))',
         }}
-        className="pointer-events-none fixed inset-x-0 top-0 z-10 flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 pb-2"
+        className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 pb-2"
       >
         {/* Top-Left: Pill selector bar for all models */}
         <nav
@@ -357,6 +366,8 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <AROptionsMenu is2DMode={isSiEngineModel} />
 
             <div
               role="group"

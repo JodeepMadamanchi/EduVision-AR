@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useHandGestureListener } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import {
+  useHandGestureListener,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 
 interface SiEngineViewportProps {
   topOffsetPx?: number;
@@ -86,11 +90,16 @@ const PART_DESCRIPTIONS: Record<string, { title: string; text: string }> = {
 
 export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { cameraBackdrop, dropInAnimation } = useAROptions();
 
   const [playing, setPlaying] = useState<boolean>(true);
   const [speed, setSpeed] = useState<number>(1.0);
   const [hudAngle, setHudAngle] = useState<number>(0);
   const [selectedPartKey, setSelectedPartKey] = useState<string | null>(null);
+  const [dropInEntered, setDropInEntered] = useState<boolean>(() => !dropInAnimation);
+
+  const backdropActiveRef = useRef(cameraBackdrop !== 'off');
+  backdropActiveRef.current = cameraBackdrop !== 'off';
 
   const simRef = useRef({
     angle: 0,
@@ -106,10 +115,27 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
     downY: 0,
     W: 640,
     H: 570,
+    resetActive: false,
+    resetStartMs: 0,
+    resetFromRot: -0.55,
+    resetFromTilt: 0.18,
+    resetFromZoom: 1.0,
   });
+
+  useEffect(() => {
+    if (!dropInAnimation) {
+      setDropInEntered(true);
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      setDropInEntered(true);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [dropInAnimation]);
 
   useHandGestureListener((delta) => {
     const sim = simRef.current;
+    sim.resetActive = false;
     if (delta.mode === 'ROTATE') {
       sim.viewRot -= delta.deltaX * 3.0;
       sim.viewTilt = Math.max(-0.1, Math.min(0.55, sim.viewTilt + delta.deltaY * 1.6));
@@ -117,6 +143,15 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
     if (delta.mode === 'ZOOM' && delta.zoomScale !== 1) {
       sim.zoom = Math.max(0.75, Math.min(1.6, sim.zoom / delta.zoomScale));
     }
+  });
+
+  useHandResetListener(() => {
+    const sim = simRef.current;
+    sim.resetFromRot = sim.viewRot;
+    sim.resetFromTilt = sim.viewTilt;
+    sim.resetFromZoom = sim.zoom;
+    sim.resetStartMs = performance.now();
+    sim.resetActive = true;
   });
 
   useEffect(() => {
@@ -248,6 +283,19 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
       lastTs = now;
 
       const sim = simRef.current;
+      if (sim.resetActive) {
+        const t = Math.min(1, (now - sim.resetStartMs) / 450);
+        const easeOut = 1 - Math.pow(1 - t, 3);
+        sim.viewRot = sim.resetFromRot + (-0.55 - sim.resetFromRot) * easeOut;
+        sim.viewTilt = sim.resetFromTilt + (0.18 - sim.resetFromTilt) * easeOut;
+        sim.zoom = sim.resetFromZoom + (1.0 - sim.resetFromZoom) * easeOut;
+        if (t >= 1) {
+          sim.viewRot = -0.55;
+          sim.viewTilt = 0.18;
+          sim.zoom = 1.0;
+          sim.resetActive = false;
+        }
+      }
       if (sim.playing) {
         sim.angle = (sim.angle + dt * 115 * sim.speed) % 720;
       }
@@ -264,19 +312,21 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
 
       ctx.clearRect(0, 0, W, H);
 
-      // Subtle atmospheric canvas background gradient
-      const bgGrad = ctx.createRadialGradient(
-        W * 0.51,
-        H * 0.48,
-        20,
-        W * 0.51,
-        H * 0.52,
-        Math.max(W, H) * 0.68,
-      );
-      bgGrad.addColorStop(0, '#13202f');
-      bgGrad.addColorStop(1, '#0a1018');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, W, H);
+      // Subtle atmospheric canvas background gradient (skipped when Camera Backdrop is active)
+      if (!backdropActiveRef.current) {
+        const bgGrad = ctx.createRadialGradient(
+          W * 0.51,
+          H * 0.48,
+          20,
+          W * 0.51,
+          H * 0.52,
+          Math.max(W, H) * 0.68,
+        );
+        bgGrad.addColorStop(0, '#13202f');
+        bgGrad.addColorStop(1, '#0a1018');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, H);
+      }
 
       ctx.save();
       if (sim.zoom !== 1) {
@@ -619,6 +669,7 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
 
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const sim = simRef.current;
+    sim.resetActive = false;
     sim.drag = true;
     sim.lastX = e.clientX;
     sim.downX = e.clientX;
@@ -701,11 +752,15 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
     Math.cos((hudAngle * Math.PI) / 180) > 0 ? 'Top' : 'Bottom';
   const selectedPartInfo = selectedPartKey ? PART_DESCRIPTIONS[selectedPartKey] : null;
 
+  const backdropActive = cameraBackdrop !== 'off';
+
   return (
     <div
       data-testid="si-engine-viewport"
       style={{ paddingTop: `${Math.max(76, topOffsetPx + 8)}px` }}
-      className="flex h-full w-full flex-1 flex-col overflow-y-auto bg-[#0a1018] px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-slate-100 sm:px-6"
+      className={`relative z-10 flex h-full w-full flex-1 flex-col overflow-y-auto px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-slate-100 sm:px-6 ${
+        backdropActive ? 'bg-transparent' : 'bg-[#0a1018]'
+      }`}
     >
       {/* Header */}
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#25384c] pb-3">
@@ -725,7 +780,18 @@ export function SiEngineViewport({ topOffsetPx = 92 }: SiEngineViewportProps) {
       {/* Responsive 2-column grid */}
       <div className="grid flex-1 grid-cols-1 gap-4 min-[850px]:grid-cols-[minmax(0,1fr)_300px]">
         {/* Left Stage */}
-        <div className="relative min-h-[570px] overflow-hidden rounded-2xl border border-[#25384c] bg-[#0a1018] shadow-2xl">
+        <div
+          style={{
+            transform: dropInEntered ? 'scale(1)' : 'scale(0.88)',
+            opacity: dropInEntered ? 1 : 0,
+            transition: dropInAnimation
+              ? 'transform 400ms cubic-bezier(0.22, 1, 0.36, 1), opacity 400ms ease-out'
+              : undefined,
+          }}
+          className={`relative min-h-[570px] overflow-hidden rounded-2xl border border-[#25384c] shadow-2xl ${
+            backdropActive ? 'bg-transparent' : 'bg-[#0a1018]'
+          }`}
+        >
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}

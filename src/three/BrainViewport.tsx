@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { useHandControl } from '../hand/HandControlContext';
+import { useAROptions } from '../ar/AROptionsContext';
+import { createDropInAnimator } from '../ar/dropInAnimation';
+import { createFloorReticle } from '../ar/floorReticle';
+import { createSmoothResetController } from '../ar/smoothReset';
+import { applyXRayToObject, createXRayMaterialMap } from '../ar/xrayManager';
+import {
+  useHandControl,
+  useHandResetListener,
+} from '../hand/HandControlContext';
 import { applyThreeOrbitGesture } from '../hand/handGestureMath';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -642,6 +650,7 @@ function buildProceduralBrainAtlas(detailScale = 1): {
 
   // DTI White-Matter Pathways
   const tractGroup = new THREE.Group();
+  tractGroup.userData.skipXRay = true;
   const tractMeshes: THREE.Mesh<THREE.TubeGeometry, THREE.MeshBasicMaterial>[] = [];
   const tractDefinitions: Array<{ pts: [number, number, number][]; color: string }> = [
     { pts: [[-0.55, 0.35, 0.55], [-0.22, 0.52, 0.48], [0, 0.56, 0.45], [0.22, 0.52, 0.48], [0.55, 0.35, 0.55]], color: '#38bdf8' },
@@ -666,6 +675,7 @@ function buildProceduralBrainAtlas(detailScale = 1): {
       depthWrite: false,
     });
     const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+    tubeMesh.userData.skipXRay = true;
     tractGroup.add(tubeMesh);
     tractMeshes.push(tubeMesh);
   }
@@ -776,6 +786,14 @@ export function BrainViewport({
   const onSelectedRegionChangeRef = useRef(onSelectedRegionChange);
   onSelectedRegionChangeRef.current = onSelectedRegionChange;
   const { registerGestureListener } = useHandControl();
+  const { cameraBackdrop, floorReticle, xRay, dropInAnimation } = useAROptions();
+
+  const floorReticleRef = useRef(floorReticle);
+  floorReticleRef.current = floorReticle;
+  const xRayRef = useRef(xRay);
+  xRayRef.current = xRay;
+  const dropInRef = useRef(dropInAnimation);
+  dropInRef.current = dropInAnimation;
 
   const controllerRef = useRef<{
     applyMode: (m: BrainVisualMode) => void;
@@ -787,6 +805,10 @@ export function BrainViewport({
     applyAutoRotate: (rot: boolean) => void;
     applyBlendB: (b: number) => void;
     resetCamera: () => void;
+    smoothResetView: () => void;
+    syncFloorReticle: (visible: boolean) => void;
+    syncXRay: (enabled: boolean) => void;
+    syncDropIn: (enabled: boolean) => void;
     loadCustomFile: (file: File, slot: 'A' | 'B') => Promise<void>;
   } | null>(null);
 
@@ -817,6 +839,7 @@ export function BrainViewport({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.outline = 'none';
+    renderer.setClearColor(0x000000, 0);
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -849,10 +872,13 @@ export function BrainViewport({
     (gridHelper.material as THREE.Material).opacity = 0.35;
     scene.add(gridHelper);
 
+    const brainRoot = new THREE.Group();
+    scene.add(brainRoot);
+
     const detailScale = isSoftwareGl ? 0.8 : 1;
     const { atlasGroup, regionMeshes, tractGroup, tractMeshes } =
       buildProceduralBrainAtlas(detailScale);
-    scene.add(atlasGroup);
+    brainRoot.add(atlasGroup);
 
     const datasetBWrapper = new THREE.Group();
     const {
@@ -867,7 +893,23 @@ export function BrainViewport({
     }
     datasetBWrapper.add(defaultDatasetBGroup);
     datasetBWrapper.visible = false;
-    scene.add(datasetBWrapper);
+    brainRoot.add(datasetBWrapper);
+
+    const reticle = createFloorReticle(2.35);
+    reticle.group.visible = floorReticleRef.current;
+    reticle.positionBelowObject(atlasGroup, 0.12, 2.35);
+    scene.add(reticle.group);
+
+    const xraySavedMap = createXRayMaterialMap();
+    if (xRayRef.current) {
+      applyXRayToObject(brainRoot, true, xraySavedMap);
+    }
+
+    const smoothReset = createSmoothResetController();
+    const dropIn = createDropInAnimator();
+    if (dropInRef.current) {
+      dropIn.trigger(brainRoot, reticle);
+    }
 
     let customModelA: THREE.Group | null = null;
     let customModelB: THREE.Group | null = null;
@@ -1004,6 +1046,7 @@ export function BrainViewport({
         }
       },
       resetCamera: () => {
+        smoothReset.cancel();
         if (isSoftwareGl) {
           camera.position.copy(DEFAULT_CAM_POS);
           controls.target.copy(DEFAULT_CAM_TARGET);
@@ -1017,6 +1060,26 @@ export function BrainViewport({
         controls.autoRotate = false;
         setAutoRotate(false);
         showToast('Camera reset to stereotaxic default', 'info');
+      },
+      smoothResetView: () => {
+        cameraAnimating = false;
+        controls.autoRotate = false;
+        setAutoRotate(false);
+        smoothReset.start(camera, controls, DEFAULT_CAM_POS, DEFAULT_CAM_TARGET, isSoftwareGl);
+      },
+      syncFloorReticle: (visible: boolean) => {
+        reticle.group.visible = visible;
+      },
+      syncXRay: (enabled: boolean) => {
+        applyXRayToObject(brainRoot, enabled, xraySavedMap);
+        if (!enabled && wireframeRef.current) {
+          controllerRef.current?.applyWireframe(true);
+        }
+      },
+      syncDropIn: (enabled: boolean) => {
+        if (!enabled) {
+          dropIn.resetImmediate(brainRoot, reticle);
+        }
       },
       loadCustomFile: async (file: File, slot: 'A' | 'B') => {
         const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -1071,12 +1134,12 @@ export function BrainViewport({
           );
           if (slot === 'A') {
             if (customModelA) {
-              scene.remove(customModelA);
+              brainRoot.remove(customModelA);
               disposeObject3DResources(customModelA);
             }
             atlasGroup.visible = false;
             customModelA = normalized;
-            scene.add(normalized);
+            brainRoot.add(normalized);
             setFileNameA(file.name);
           } else {
             if (customModelB) {
@@ -1116,6 +1179,7 @@ export function BrainViewport({
       pointerDownX = e.clientX;
       pointerDownY = e.clientY;
       cameraAnimating = false;
+      smoothReset.cancel();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -1228,8 +1292,15 @@ export function BrainViewport({
     resizeObserver.observe(container);
     window.addEventListener('resize', handleResize);
 
+    const onControlsStart = () => {
+      cameraAnimating = false;
+      smoothReset.cancel();
+    };
+    controls.addEventListener('start', onControlsStart);
+
     const unregisterHandGesture = registerGestureListener((delta) => {
       cameraAnimating = false;
+      smoothReset.cancel();
       applyThreeOrbitGesture(camera, controls, delta);
     });
 
@@ -1306,6 +1377,10 @@ export function BrainViewport({
         }
       }
 
+      const nowMs = performance.now();
+      smoothReset.step(nowMs, camera, controls);
+      dropIn.step(nowMs, brainRoot, reticle);
+
       controls.update();
       renderer.render(scene, camera);
 
@@ -1327,6 +1402,7 @@ export function BrainViewport({
       }
 
       unregisterHandGesture();
+      controls.removeEventListener('start', onControlsStart);
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', onKeyDown);
@@ -1339,6 +1415,7 @@ export function BrainViewport({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       controls.dispose();
+      reticle.dispose();
       gridHelper.dispose();
 
       for (const mesh of Object.values(regionMeshes).flat()) {
@@ -1386,11 +1463,34 @@ export function BrainViewport({
     onSelectedRegionChange(pin ? `brain_${regId}` : null);
   };
 
+  useEffect(() => {
+    controllerRef.current?.syncFloorReticle(floorReticle);
+  }, [floorReticle]);
+
+  useEffect(() => {
+    controllerRef.current?.syncXRay(xRay);
+  }, [xRay]);
+
+  useEffect(() => {
+    controllerRef.current?.syncDropIn(dropInAnimation);
+  }, [dropInAnimation]);
+
+  useHandResetListener(() => {
+    controllerRef.current?.smoothResetView();
+  });
+
   const activeRegion = BRAIN_REGIONS[activeRegionId];
   const overlayTopPx = Math.max(76, topOffsetPx + 8);
+  const backdropActive = cameraBackdrop !== 'off';
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[radial-gradient(circle_at_50%_45%,#101935_0%,#060913_72%,#03050a_100%)] text-slate-200 select-none">
+    <div
+      className={`relative z-10 w-full h-full overflow-hidden text-slate-200 select-none ${
+        backdropActive
+          ? 'bg-transparent'
+          : 'bg-[radial-gradient(circle_at_50%_45%,#101935_0%,#060913_72%,#03050a_100%)]'
+      }`}
+    >
       {/* 3D WebGL Viewport Container */}
       <div
         ref={containerRef}
